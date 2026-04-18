@@ -1,0 +1,70 @@
+run_name: full_local_matrix
+paths:
+  results_dir: results
+  alpha_trace_dir: docs/alpha_engine_trace
+
+simulation:
+  seed: 42
+  n_steps: 32
+  r: 0.05
+  S0: 100.0
+  K: 100.0
+  T: 1.0
+
+models:
+  enabled: [gbm, heston, bates]
+  gbm:
+    sigma: 0.2
+  heston:
+    v0: 0.04
+    kappa: 2.0
+    theta: 0.04
+    xi: 0.3
+    rho: -0.7
+  bates:
+    v0: 0.04
+    kappa: 2.0
+    theta: 0.04
+    xi: 0.3
+    rho: -0.7
+    lambda_j: 0.1
+    mu_j: -0.1
+    sigma_j: 0.15
+
+payoffs:
+  enabled:
+    [
+      european_call,
+      european_put,
+      barrier_up_out_call,
+      barrier_down_in_put,
+      asian_arithmetic_call,
+      asian_geometric_call,
+      lookback_fixed_call,
+    ]
+  barrier_H: 120.0
+
+methods:
+  enabled: [standard_mc, qmc, mlmc]
+  standard_mc:
+    use_antithetic: true
+    use_control_variate: true
+  qmc:
+    scramble: true
+    use_brownian_bridge: true
+  mlmc:
+    M: 2
+    L_max: 4
+    epsilon: 0.04
+    pilot_paths: 256
+
+benchmark:
+  n_paths_list: [512, 1024]
+  local_backends: [cpu, mps]
+  cuda_backends: [cpu, cuda]
+  require_local_mps: true
+  require_cuda_artifact: false
+
+convergence:
+  levels: [0, 1, 2, 3]
+  pilot_paths: 512

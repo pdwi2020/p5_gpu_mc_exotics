@@ -1,0 +1,56 @@
+Metadata-Version: 2.4
+Name: p5-gpu-mc-exotics
+Version: 0.1.0
+Summary: GPU-accelerated Monte Carlo for exotic derivatives
+Requires-Python: >=3.11
+Description-Content-Type: text/markdown
+Requires-Dist: numpy>=1.26
+Requires-Dist: pandas>=2.2
+Requires-Dist: scipy>=1.11
+Requires-Dist: matplotlib>=3.8
+Requires-Dist: seaborn>=0.13
+Requires-Dist: torch>=2.5
+Requires-Dist: PyYAML>=6.0
+Requires-Dist: rich>=13.7
+Requires-Dist: pydantic>=2.8
+Provides-Extra: dev
+Requires-Dist: pytest>=8.3; extra == "dev"
+Requires-Dist: pytest-cov>=5.0; extra == "dev"
+Requires-Dist: jupyter>=1.1; extra == "dev"
+
+# P5 — GPU-Accelerated Monte Carlo for Exotic Derivatives
+
+P5 studies vectorized Monte Carlo pricing for exotic derivatives across GBM, Heston, and Bates dynamics, with CPU, quasi-Monte Carlo, multilevel Monte Carlo, and PyTorch GPU backends.
+
+## Scope
+
+- Models: GBM, Heston, Bates
+- Products: barrier, Asian, lookback, vanilla controls
+- Methods: standard MC, MLMC, QMC, GPU acceleration
+- Outputs: convergence diagnostics, benchmark tables, reproducible configs
+
+## Quick Start
+
+```bash
+make install
+make test
+make run
+```
+
+## Repository Layout
+
+```text
+configs/                 runtime configuration
+docs/                    theory notes and derivations
+src/p5/                  package source
+tests/                   statistical and regression tests
+results/                 generated benchmark outputs (gitignored)
+```
+
+## Results Placeholder
+
+Generated artifacts are written under `results/`, including:
+
+- `benchmark.csv`
+- convergence plots
+- experiment tables for memo export

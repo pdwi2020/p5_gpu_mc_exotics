@@ -1,0 +1,74 @@
+{
+  "artifacts": {
+    "benchmark_merged": "/Volumes/Crucial X9/projects/p5_gpu_mc_exotics/results/full_local_matrix/benchmark_merged.csv",
+    "convergence": "/Volumes/Crucial X9/projects/p5_gpu_mc_exotics/results/full_local_matrix/convergence.csv",
+    "price_accuracy": "/Volumes/Crucial X9/projects/p5_gpu_mc_exotics/results/full_local_matrix/price_accuracy_table.csv",
+    "summary": "/Volumes/Crucial X9/projects/p5_gpu_mc_exotics/results/full_local_matrix/summary.json"
+  },
+  "methods": [
+    "standard_mc",
+    "qmc",
+    "mlmc"
+  ],
+  "models": [
+    "gbm",
+    "heston",
+    "bates"
+  ],
+  "payoffs": [
+    "european_call",
+    "european_put",
+    "barrier_up_out_call",
+    "barrier_down_in_put",
+    "asian_arithmetic_call",
+    "asian_geometric_call",
+    "lookback_fixed_call"
+  ],
+  "project": "p5_gpu_mc_exotics",
+  "run_name": "full_local_matrix",
+  "verification": {
+    "benchmark_rows": 252,
+    "convergence_rows": 36,
+    "cuda_available": false,
+    "cuda_backends_available": [
+      "cpu"
+    ],
+    "local_backends_available": [
+      "cpu",
+      "mps"
+    ],
+    "methods": [
+      "standard_mc",
+      "qmc",
+      "mlmc"
+    ],
+    "models": [
+      "gbm",
+      "heston",
+      "bates"
+    ],
+    "mps_available": true,
+    "payoffs": [
+      "european_call",
+      "european_put",
+      "barrier_up_out_call",
+      "barrier_down_in_put",
+      "asian_arithmetic_call",
+      "asian_geometric_call",
+      "lookback_fixed_call"
+    ],
+    "run_name": "full_local_matrix",
+    "speedup_summary": {
+      "local_mps_vs_cpu": {
+        "mean_speedup": 1.1048761096824777,
+        "median_speedup": 0.31389530519102427,
+        "rows": 126
+      },
+      "remote_cuda_vs_cpu": {
+        "mean_speedup": null,
+        "median_speedup": null,
+        "rows": 0
+      }
+    }
+  }
+}
