@@ -10,7 +10,16 @@ import pandas as pd
 import torch
 from scipy.stats import norm, poisson, qmc
 
+from p5.aad import aad_price_and_greeks, build_differentiable_gbm_pricer
 from p5.config import BackendName, MethodName, ModelName, P5Config, PayoffName
+from p5.greeks import (
+    likelihood_ratio_delta,
+    likelihood_ratio_gamma,
+    malliavin_delta,
+    malliavin_vega,
+    pathwise_delta,
+    pathwise_vega,
+)
 from p5.gpu_kernels import get_device
 from p5.lsmc import lsmc_cashflows
 from p5.mc_mlmc import MLMCPricer
@@ -44,6 +53,13 @@ CONVERGENCE_PAYOFFS: list[PayoffName] = [
     "barrier_up_out_call",
 ]
 AMERICAN_PAYOFFS: set[PayoffName] = {"american_call", "american_put"}
+PATHWISE_PAYOFF_KINDS: dict[PayoffName, str] = {
+    "european_call": "call",
+    "european_put": "put",
+    "asian_arithmetic_call": "asian_call",
+    "asian_geometric_call": "geometric_asian_call",
+    "lookback_fixed_call": "lookback_call",
+}
 
 
 @dataclass
@@ -292,21 +308,24 @@ def simulate_paths_torch(
     return s
 
 
-def payoff_torch(payoff_name: PayoffName, paths: torch.Tensor, payoff_params: dict[str, float]) -> torch.Tensor:
-    K = float(payoff_params["K"])
-    r = float(payoff_params["r"])
-    T = float(payoff_params["T"])
-    discount = math.exp(-r * T)
+def _torch_param(value: float | torch.Tensor, reference: torch.Tensor) -> torch.Tensor:
+    if isinstance(value, torch.Tensor):
+        return value.to(device=reference.device, dtype=reference.dtype)
+    return torch.tensor(float(value), device=reference.device, dtype=reference.dtype)
+
+
+def payoff_torch_raw(payoff_name: PayoffName, paths: torch.Tensor, payoff_params: dict[str, float | torch.Tensor]) -> torch.Tensor:
+    K = _torch_param(payoff_params["K"], paths)
     if payoff_name == "european_call":
         payoff = torch.clamp(paths[:, -1] - K, min=0.0)
     elif payoff_name == "european_put":
         payoff = torch.clamp(K - paths[:, -1], min=0.0)
     elif payoff_name == "barrier_up_out_call":
-        H = float(payoff_params["H"])
+        H = _torch_param(payoff_params["H"], paths)
         vanilla = torch.clamp(paths[:, -1] - K, min=0.0)
         payoff = torch.where((paths >= H).any(dim=1), torch.zeros_like(vanilla), vanilla)
     elif payoff_name == "barrier_down_in_put":
-        H = float(payoff_params["H"])
+        H = _torch_param(payoff_params["H"], paths)
         vanilla = torch.clamp(K - paths[:, -1], min=0.0)
         payoff = torch.where((paths <= H).any(dim=1), vanilla, torch.zeros_like(vanilla))
     elif payoff_name == "asian_arithmetic_call":
@@ -318,7 +337,73 @@ def payoff_torch(payoff_name: PayoffName, paths: torch.Tensor, payoff_params: di
         payoff = torch.clamp(paths.max(dim=1).values - K, min=0.0)
     else:
         raise ValueError(f"Unsupported payoff {payoff_name}")
+    return payoff
+
+
+def payoff_torch(payoff_name: PayoffName, paths: torch.Tensor, payoff_params: dict[str, float]) -> torch.Tensor:
+    r = float(payoff_params["r"])
+    T = float(payoff_params["T"])
+    discount = math.exp(-r * T)
+    payoff = payoff_torch_raw(payoff_name, paths, payoff_params)
     return discount * payoff
+
+
+def _gbm_vol_sensitivities(paths: np.ndarray, spot: float, sigma: float, r: float, T: float) -> np.ndarray:
+    times = np.linspace(0.0, T, paths.shape[1], dtype=np.float64)
+    brownian = (np.log(np.clip(paths / spot, 1e-12, None)) - (r - 0.5 * sigma**2) * times) / sigma
+    return paths * (brownian - sigma * times)
+
+
+def _simulate_paths_for_greeks(
+    config: P5Config,
+    model_name: ModelName,
+    n_paths: int,
+    seed: int,
+    backend: BackendName,
+) -> np.ndarray:
+    model_params = build_model_params(config, model_name)
+    if backend == "cpu":
+        return simulate_paths_cpu(
+            model_name,
+            model_params,
+            n_paths=n_paths,
+            seed=seed,
+            antithetic=config.methods.standard_mc.use_antithetic,
+        )
+    device = get_device(backend)
+    tensor_paths = simulate_paths_torch(
+        model_name,
+        model_params,
+        n_paths=n_paths,
+        device=device,
+        seed=seed,
+        antithetic=config.methods.standard_mc.use_antithetic,
+    )
+    return tensor_paths.detach().cpu().numpy().astype(np.float64)
+
+
+def _default_greeks_for_method(method: str) -> list[str]:
+    normalized = method.lower()
+    if normalized == "aad":
+        return ["delta", "vega", "rho", "theta"]
+    if normalized == "pathwise":
+        return ["delta", "vega"]
+    if normalized == "lr":
+        return ["delta", "gamma"]
+    if normalized == "malliavin":
+        return ["delta", "vega"]
+    raise ValueError(f"Unsupported greek estimation method '{method}'")
+
+
+def _aad_payoff_params(config: P5Config, payoff_name: PayoffName) -> dict[str, float]:
+    params = {
+        "K": float(config.simulation.K),
+        "r": float(config.simulation.r),
+        "T": float(config.simulation.T),
+    }
+    if payoff_name in {"barrier_up_out_call", "barrier_down_in_put"}:
+        params["H"] = float(config.payoffs.barrier_H)
+    return params
 
 
 def _standard_normal_from_uniform_numpy(uniforms: np.ndarray) -> np.ndarray:
@@ -1004,6 +1089,140 @@ def price_method(
                 seed=seed,
             )
     raise ValueError(f"Unsupported method/backend combination: {method_name}/{backend}")
+
+
+def price(
+    config: P5Config,
+    method_name: MethodName | str,
+    model_name: ModelName,
+    payoff_name: PayoffName,
+    backend: BackendName,
+    n_paths: int,
+    seed: int,
+) -> PriceResult:
+    """Compatibility wrapper around price_method."""
+
+    return price_method(config, method_name, model_name, payoff_name, backend, n_paths, seed)
+
+
+def price_with_greeks(
+    config: P5Config,
+    model_name: ModelName,
+    payoff_name: PayoffName,
+    method: str = "aad",
+    greeks: list[str] | None = None,
+    *,
+    backend: BackendName = "cpu",
+    n_paths: int | None = None,
+    seed: int | None = None,
+) -> dict[str, Any]:
+    """Return a standard MC price plus requested Greeks from the selected estimator."""
+
+    if payoff_name in AMERICAN_PAYOFFS:
+        raise ValueError("price_with_greeks currently supports European and path-dependent non-American payoffs only")
+
+    normalized_method = method.lower()
+    requested_greeks = _default_greeks_for_method(normalized_method) if greeks is None else [value.lower() for value in greeks]
+    resolved_n_paths = int(config.benchmark.n_paths_list[0] if n_paths is None else n_paths)
+    resolved_seed = int(config.simulation.seed if seed is None else seed)
+    base_price = price(config, "standard_mc", model_name, payoff_name, backend, resolved_n_paths, resolved_seed)
+
+    if model_name != "gbm":
+        raise ValueError(f"price_with_greeks currently supports GBM only, received model '{model_name}'")
+
+    if normalized_method == "aad":
+        payoff_params = _aad_payoff_params(config, payoff_name)
+
+        def raw_payoff(paths: torch.Tensor, params: dict[str, torch.Tensor]) -> torch.Tensor:
+            local_params: dict[str, float | torch.Tensor] = {
+                "K": params.get("K", torch.tensor(payoff_params["K"], dtype=paths.dtype, device=paths.device)),
+                "r": params["r"],
+                "T": params["T"],
+            }
+            if "H" in payoff_params:
+                local_params["H"] = torch.tensor(payoff_params["H"], dtype=paths.dtype, device=paths.device)
+            return payoff_torch_raw(payoff_name, paths, local_params)
+
+        pricer = build_differentiable_gbm_pricer(
+            raw_payoff,
+            n_paths=resolved_n_paths,
+            n_steps=config.simulation.n_steps,
+            seed=resolved_seed,
+        )
+        aad_params = {
+            "spot": float(config.simulation.S0),
+            "sigma": float(config.models.gbm.sigma),
+            "r": float(config.simulation.r),
+            "T": float(config.simulation.T),
+            "K": float(config.simulation.K),
+        }
+        greek_values = aad_price_and_greeks(pricer, aad_params, greeks=requested_greeks)
+        greek_results = {
+            greek: {"value": float(greek_values[greek]), "stderr": None}
+            for greek in requested_greeks
+        }
+        return {
+            "price": float(base_price.price),
+            "stderr": float(base_price.stderr),
+            "effective_paths": int(base_price.effective_paths),
+            "method": normalized_method,
+            "backend": backend,
+            "greeks": greek_results,
+            "metadata": base_price.metadata,
+        }
+
+    paths = _simulate_paths_for_greeks(config, model_name, resolved_n_paths, resolved_seed, backend)
+    payoff_params = build_payoff_params(config, payoff_name)
+    payoff_fn = lambda sample_paths: payoff_cpu(payoff_name, sample_paths, payoff_params)
+    spot = float(config.simulation.S0)
+    sigma = float(config.models.gbm.sigma)
+    r = float(config.simulation.r)
+    T = float(config.simulation.T)
+    discount_factor = math.exp(-r * T)
+    vol_sensitivities = None
+    if normalized_method == "pathwise" and "vega" in requested_greeks:
+        vol_sensitivities = _gbm_vol_sensitivities(paths, spot=spot, sigma=sigma, r=r, T=T)
+
+    greek_results: dict[str, dict[str, float | None]] = {}
+    for greek in requested_greeks:
+        if normalized_method == "pathwise":
+            if payoff_name not in PATHWISE_PAYOFF_KINDS:
+                raise ValueError(f"Pathwise Greeks are not supported for payoff '{payoff_name}'")
+            payoff_kind = PATHWISE_PAYOFF_KINDS[payoff_name]
+            if greek == "delta":
+                value, stderr = pathwise_delta(paths, payoff_fn, spot=spot, payoff_kind=payoff_kind)
+            elif greek == "vega":
+                assert vol_sensitivities is not None
+                value, stderr = pathwise_vega(paths, vol_sensitivities, payoff_fn, payoff_kind=payoff_kind)
+            else:
+                raise ValueError(f"Pathwise supports only delta and vega, received '{greek}'")
+        elif normalized_method == "lr":
+            if greek == "delta":
+                value, stderr = likelihood_ratio_delta(paths, payoff_fn, spot, sigma, r, T, discount_factor)
+            elif greek == "gamma":
+                value, stderr = likelihood_ratio_gamma(paths, payoff_fn, spot, sigma, r, T, discount_factor)
+            else:
+                raise ValueError(f"Likelihood-ratio supports only delta and gamma, received '{greek}'")
+        elif normalized_method == "malliavin":
+            if greek == "delta":
+                value, stderr = malliavin_delta(paths, payoff_fn, spot, sigma, T, discount_factor)
+            elif greek == "vega":
+                value, stderr = malliavin_vega(paths, payoff_fn, sigma, T, discount_factor)
+            else:
+                raise ValueError(f"Malliavin supports only delta and vega, received '{greek}'")
+        else:
+            raise ValueError(f"Unsupported greek estimation method '{method}'")
+        greek_results[greek] = {"value": float(value), "stderr": float(stderr)}
+
+    return {
+        "price": float(base_price.price),
+        "stderr": float(base_price.stderr),
+        "effective_paths": int(base_price.effective_paths),
+        "method": normalized_method,
+        "backend": backend,
+        "greeks": greek_results,
+        "metadata": base_price.metadata,
+    }
 
 
 def run_benchmark_matrix(
