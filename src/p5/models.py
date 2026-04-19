@@ -1,13 +1,17 @@
 from __future__ import annotations
 
 import math
-from typing import Optional
+from dataclasses import asdict, is_dataclass
+from typing import Any, Mapping, Optional
 
 import numpy as np
 from numpy.typing import NDArray
 
+from p5.bates import BatesParams
+from p5.hhw import HHWParams
 
 Array = NDArray[np.float64]
+ModelParams = BatesParams | HHWParams
 
 
 def _make_rng(seed: Optional[int]) -> np.random.Generator:
@@ -169,3 +173,86 @@ def simulate_bates(
         v[:, step + 1] = np.maximum(v_next, 0.0)
 
     return s
+
+
+def normalize_model_name(model: str) -> str:
+    normalized = model.strip().lower().replace("-", "_").replace(" ", "_")
+    aliases = {
+        "hestonhullwhite": "hhw",
+        "heston_hull_white": "hhw",
+    }
+    return aliases.get(normalized, normalized)
+
+
+def _normalized_mapping(payload: Mapping[str, Any]) -> dict[str, Any]:
+    aliases = {
+        "S0": "s0",
+        "xi": "sigma_v",
+    }
+    normalized: dict[str, Any] = {}
+    for key, value in payload.items():
+        normalized[aliases.get(key, key)] = value
+    return normalized
+
+
+def ensure_bates_params(params: BatesParams | Mapping[str, Any]) -> BatesParams:
+    if isinstance(params, BatesParams):
+        return params
+    data = _normalized_mapping(params)
+    data.setdefault("q", 0.0)
+    return BatesParams(
+        s0=float(data["s0"]),
+        r=float(data["r"]),
+        q=float(data["q"]),
+        kappa=float(data["kappa"]),
+        theta=float(data["theta"]),
+        sigma_v=float(data["sigma_v"]),
+        rho=float(data["rho"]),
+        v0=float(data["v0"]),
+        lambda_j=float(data.get("lambda_j", 0.0)),
+        mu_j=float(data.get("mu_j", 0.0)),
+        sigma_j=float(data.get("sigma_j", 0.0)),
+    )
+
+
+def ensure_hhw_params(params: HHWParams | Mapping[str, Any]) -> HHWParams:
+    if isinstance(params, HHWParams):
+        return params
+    data = _normalized_mapping(params)
+    theta_curve = data.get("theta_r_curve")
+    if theta_curve is None:
+        raise ValueError("HHW params require a theta_r_curve callable")
+    return HHWParams(
+        s0=float(data["s0"]),
+        q=float(data.get("q", 0.0)),
+        kappa=float(data["kappa"]),
+        theta_v=float(data["theta_v"]),
+        sigma_v=float(data["sigma_v"]),
+        rho_sv=float(data["rho_sv"]),
+        v0=float(data["v0"]),
+        a=float(data["a"]),
+        sigma_r=float(data["sigma_r"]),
+        rho_sr=float(data["rho_sr"]),
+        rho_vr=float(data["rho_vr"]),
+        theta_r_curve=theta_curve,
+    )
+
+
+def make_model_params(model: str, params: ModelParams | Mapping[str, Any] | None = None, **kwargs: Any) -> ModelParams:
+    payload = params if params is not None else kwargs
+    if is_dataclass(payload):
+        return payload  # type: ignore[return-value]
+    if not isinstance(payload, Mapping):
+        raise TypeError("Model params must be a dataclass instance or mapping")
+    normalized = normalize_model_name(model)
+    if normalized == "bates":
+        return ensure_bates_params(payload)
+    if normalized == "hhw":
+        return ensure_hhw_params(payload)
+    raise ValueError(f"Unsupported model '{model}'")
+
+
+def model_params_dict(params: ModelParams | Mapping[str, Any]) -> dict[str, Any]:
+    if is_dataclass(params):
+        return asdict(params)  # type: ignore[arg-type]
+    return dict(params)

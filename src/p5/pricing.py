@@ -11,6 +11,7 @@ import torch
 from scipy.stats import norm, poisson, qmc
 
 from p5.aad import aad_price_and_greeks, build_differentiable_gbm_pricer
+from p5.bates import BatesParams, bates_european_call_price, heston_european_call_price
 from p5.config import BackendName, MethodName, ModelName, P5Config, PayoffName
 from p5.greeks import (
     likelihood_ratio_delta,
@@ -20,10 +21,11 @@ from p5.greeks import (
     pathwise_delta,
     pathwise_vega,
 )
-from p5.gpu_kernels import get_device
+from p5.gpu_kernels import get_device, gpu_simulate_bates, gpu_simulate_hhw
+from p5.hhw import HHWParams, hhw_european_call_price
 from p5.lsmc import lsmc_cashflows
 from p5.mc_mlmc import MLMCPricer
-from p5.models import simulate_bates, simulate_gbm, simulate_heston
+from p5.models import make_model_params, normalize_model_name, simulate_bates, simulate_gbm, simulate_heston
 from p5.payoffs import (
     american_call,
     american_put,
@@ -1103,6 +1105,91 @@ def price(
     """Compatibility wrapper around price_method."""
 
     return price_method(config, method_name, model_name, payoff_name, backend, n_paths, seed)
+
+
+def price_european_call(
+    *,
+    model: str,
+    K: float,
+    T: float,
+    params: BatesParams | HHWParams | dict[str, Any],
+    method: str = "standard_mc",
+    n_paths: int = 100_000,
+    n_steps: int = 200,
+    backend: BackendName | str | torch.device = "auto",
+    seed: int | None = 42,
+    antithetic: bool = True,
+    n_grid: int = 4096,
+    alpha: float = 1.5,
+) -> PriceResult:
+    normalized_model = normalize_model_name(model)
+    resolved_method = method.lower()
+    if isinstance(backend, torch.device):
+        device = backend
+        backend_name = device.type
+    else:
+        backend_name = backend
+        device = get_device(backend)
+
+    start = time.perf_counter()
+    if resolved_method in {"reference", "fft", "carr_madan"}:
+        if normalized_model == "heston":
+            heston_params = make_model_params("bates", params)
+            assert isinstance(heston_params, BatesParams)
+            price = heston_european_call_price(K=K, params=heston_params, T=T, n_grid=n_grid, alpha=alpha)
+        elif normalized_model == "bates":
+            bates_params = make_model_params("bates", params)
+            assert isinstance(bates_params, BatesParams)
+            price = bates_european_call_price(K=K, params=bates_params, T=T, n_grid=n_grid, alpha=alpha)
+        elif normalized_model == "hhw":
+            hhw_params = make_model_params("hhw", params)
+            assert isinstance(hhw_params, HHWParams)
+            price = hhw_european_call_price(K=K, params=hhw_params, T=T, n_grid=n_grid)
+        else:
+            raise ValueError(f"Unsupported European call model '{model}'")
+        return PriceResult(price=price, stderr=0.0, elapsed=time.perf_counter() - start, effective_paths=0, metadata={"method": "reference"})
+
+    if normalized_model == "bates":
+        bates_params = make_model_params("bates", params)
+        assert isinstance(bates_params, BatesParams)
+        log_paths = gpu_simulate_bates(
+            params=bates_params,
+            T=T,
+            n_steps=n_steps,
+            n_paths=n_paths,
+            device=device,
+            seed=seed,
+            antithetic=antithetic,
+        )
+        terminal = torch.exp(log_paths[:, -1])
+        payoffs = math.exp(-bates_params.r * T) * torch.clamp(terminal - K, min=0.0)
+    elif normalized_model == "hhw":
+        hhw_params = make_model_params("hhw", params)
+        assert isinstance(hhw_params, HHWParams)
+        log_paths, r_paths = gpu_simulate_hhw(
+            params=hhw_params,
+            T=T,
+            n_steps=n_steps,
+            n_paths=n_paths,
+            device=device,
+            seed=seed,
+            antithetic=antithetic,
+        )
+        terminal = torch.exp(log_paths[:, -1])
+        dt = T / n_steps
+        discounts = torch.exp(-dt * r_paths[:, :-1].sum(dim=1))
+        payoffs = discounts * torch.clamp(terminal - K, min=0.0)
+    else:
+        raise ValueError(f"Unsupported European call model '{model}'")
+
+    stderr = float((payoffs.std(unbiased=True) / math.sqrt(len(payoffs))).item())
+    return PriceResult(
+        price=float(payoffs.mean().item()),
+        stderr=stderr,
+        elapsed=time.perf_counter() - start,
+        effective_paths=n_paths,
+        metadata={"method": resolved_method, "backend": backend_name},
+    )
 
 
 def price_with_greeks(
