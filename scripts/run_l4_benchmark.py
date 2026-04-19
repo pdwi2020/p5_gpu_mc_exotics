@@ -33,7 +33,8 @@ def resolve_mode(mode: str) -> str:
 def build_runtime_config(mode: str) -> dict[str, Any]:
     if mode == "colab":
         return build_extended_grid_config(backends=["cpu", "cuda"], n_paths_grid=[8192, 32768, 131072, 524288])
-    backends = ["cpu"] + (["mps"] if torch.backends.mps.is_available() else [])
+    # MPS dropped from local default because the bates/hhw kernels require float64; users with float32-tolerance can pass --backends mps explicitly via env or CLI extension if added later.
+    backends = ["cpu"]
     return build_extended_grid_config(backends=backends, n_paths_grid=[1024, 4096, 16384])
 
 

@@ -24,6 +24,9 @@ DEFAULT_PAYOFFS = ["european_call", "european_put", "asian_arithmetic_call", "ba
 METHOD_MAP = {"standard": "standard_mc", "sobol": "qmc"}
 
 
+def _torch_dtype_for(device: torch.device) -> torch.dtype: return torch.float32 if device.type == "mps" else torch.float64
+
+
 def build_extended_grid_config(
     *,
     models: list[str] | None = None,
@@ -105,14 +108,15 @@ def _sobol_bates_inputs(n_paths: int, steps: int, t: float, seed: int, params: B
 
 
 def _hhw_sobol(params: HHWParams, t: float, steps: int, n_paths: int, device: torch.device, seed: int) -> tuple[torch.Tensor, torch.Tensor]:
+    dtype = _torch_dtype_for(device)
     dt, sqrt_dt = t / steps, math.sqrt(t / steps)
-    z = torch.as_tensor(sobol_normal(n_paths, steps * 3, seed=seed), device=device, dtype=torch.float64).reshape(n_paths, steps, 3)
-    corr = torch.as_tensor(params.correlation_matrix(), device=device, dtype=torch.float64)
+    z = torch.as_tensor(sobol_normal(n_paths, steps * 3, seed=seed), device=device, dtype=dtype).reshape(n_paths, steps, 3)
+    corr = torch.as_tensor(params.correlation_matrix(), device=device, dtype=dtype)
     shocks = z @ torch.linalg.cholesky(corr).T
-    log_paths = torch.empty((n_paths, steps + 1), device=device, dtype=torch.float64)
+    log_paths = torch.empty((n_paths, steps + 1), device=device, dtype=dtype)
     r_paths = torch.empty_like(log_paths)
-    var = torch.full((n_paths,), max(params.v0, 0.0), device=device, dtype=torch.float64)
-    rate = torch.full((n_paths,), params.initial_rate(), device=device, dtype=torch.float64)
+    var = torch.full((n_paths,), max(params.v0, 0.0), device=device, dtype=dtype)
+    rate = torch.full((n_paths,), params.initial_rate(), device=device, dtype=dtype)
     log_paths[:, 0], r_paths[:, 0] = math.log(params.s0), params.initial_rate()
     for i in range(steps):
         v_pos = torch.clamp(var, min=0.0)
@@ -125,6 +129,7 @@ def _hhw_sobol(params: HHWParams, t: float, steps: int, n_paths: int, device: to
 
 def _custom_row(cfg: dict[str, Any], model: str, payoff: str, method: str, backend: str, n_paths: int, repeat_idx: int) -> dict[str, Any]:
     sim, device = cfg["simulation"], get_device(backend)
+    dtype = _torch_dtype_for(device)
     seed = int(cfg["seed"]) + repeat_idx * 10_000 + n_paths
     params = {"K": sim["K"], "H": cfg["barrier_H"], "r": 0.0, "T": 0.0}
     sync_device(device); start = time.perf_counter()
@@ -132,7 +137,7 @@ def _custom_row(cfg: dict[str, Any], model: str, payoff: str, method: str, backe
         model_params = _bates(cfg, "bates")
         if method == "sobol":
             normals, jumps = _sobol_bates_inputs(n_paths, sim["n_steps"], sim["T"], seed, model_params)
-            paths = simulate_paths_torch("bates", {"S0": sim["S0"], "r": sim["r"], "T": sim["T"], "n_steps": sim["n_steps"], "v0": model_params.v0, "kappa": model_params.kappa, "theta": model_params.theta, "xi": model_params.sigma_v, "rho": model_params.rho, "lambda_j": model_params.lambda_j, "mu_j": model_params.mu_j, "sigma_j": model_params.sigma_j}, n_paths, device, None, False, torch.as_tensor(normals, device=device, dtype=torch.float64), torch.as_tensor(jumps, device=device, dtype=torch.float64))
+            paths = simulate_paths_torch("bates", {"S0": sim["S0"], "r": sim["r"], "T": sim["T"], "n_steps": sim["n_steps"], "v0": model_params.v0, "kappa": model_params.kappa, "theta": model_params.theta, "xi": model_params.sigma_v, "rho": model_params.rho, "lambda_j": model_params.lambda_j, "mu_j": model_params.mu_j, "sigma_j": model_params.sigma_j}, n_paths, device, None, False, torch.as_tensor(normals, device=device, dtype=dtype), torch.as_tensor(jumps, device=device, dtype=dtype))
             payoffs = math.exp(-model_params.r * sim["T"]) * payoff_torch_raw(payoff, paths, params)
         else:
             log_paths = gpu_simulate_bates(model_params, sim["T"], sim["n_steps"], n_paths, device, seed=seed, antithetic=True)
