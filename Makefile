@@ -1,4 +1,4 @@
-.PHONY: install smoke run cuda-benchmark merge-cuda test clean
+.PHONY: install smoke run backtest cuda-benchmark merge-cuda test clean
 
 VENV_PYTHON := '/Volumes/Crucial X9/alpha_engine/.venv/bin/python'
 CONFIG ?= /Volumes/Crucial X9/projects/p5_gpu_mc_exotics/configs/p5_config.yaml
@@ -14,6 +14,8 @@ smoke:
 
 run:
 	PYTHONPATH=src $(VENV_PYTHON) -m p5.benchmark run --config "$(CONFIG)"
+
+backtest: run
 
 cuda-benchmark:
 	PYTHONPATH=src $(VENV_PYTHON) -m p5.benchmark cuda-benchmark --config "$(CUDA_CONFIG)"

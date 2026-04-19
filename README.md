@@ -46,31 +46,37 @@ Behavior:
 
 ## Verified State
 
-Verified on April 10, 2026:
+Verified through Week 6 (April 19, 2026) in the shared drive environment at `/Volumes/Crucial X9/alpha_engine/.venv`:
 
-- `make install` succeeded in `/Volumes/Crucial X9/alpha_engine/.venv`
-- `make smoke` succeeded
-- `make run` succeeded
-- `make test` succeeded with `24 passed` and `73%` coverage
+- `make install` succeeded
+- `make smoke`, `make run`, `make test` all succeeded; `make test` reports `75 passed`
+- `make cuda-benchmark` exits cleanly with the expected `CUDA not available` message on this host
+- `make merge-cuda` integrates a remote CUDA artifact bundle into the local run directory
 
-The current canonical local run is:
+**Week 4** added Bates (Heston + Merton jumps) and Heston-Hull-White CUDA kernels with Carr-Madan reference pricing. **Week 5** added Malliavin integration-by-parts Greeks (Asian/lookback/barrier per Fournié 1999) and a Sobol QMC variance-reduction study (median 3.78x reduction at n=16384; lookback 8x best, barrier 0.7-1x). **Week 6** ran an extended benchmark grid on Tesla T4 (L4 quota was exhausted) — 256 rows under `results/colab_t4_run/`.
 
-- Summary: [summary.json](/Volumes/Crucial X9/projects/p5_gpu_mc_exotics/results/full_local_matrix/summary.json)
-- Local benchmark table: [benchmark.csv](/Volumes/Crucial X9/projects/p5_gpu_mc_exotics/results/full_local_matrix/local/benchmark.csv)
-- Merged benchmark view: [benchmark_merged.csv](/Volumes/Crucial X9/projects/p5_gpu_mc_exotics/results/full_local_matrix/benchmark_merged.csv)
-- Convergence table: [convergence.csv](/Volumes/Crucial X9/projects/p5_gpu_mc_exotics/results/full_local_matrix/convergence.csv)
-- Accuracy table: [price_accuracy_table.csv](/Volumes/Crucial X9/projects/p5_gpu_mc_exotics/results/full_local_matrix/price_accuracy_table.csv)
-- Speedup summary: [speedup_summary.json](/Volumes/Crucial X9/projects/p5_gpu_mc_exotics/results/full_local_matrix/speedup_summary.json)
+T4 vs CPU samples/sec speedups:
 
-Measured local run facts:
+| Model | CUDA / CPU samples-per-sec speedup |
+| --- | ---: |
+| Heston | **12x** |
+| HHW | **8x** |
+| Bates | 6x |
+| GBM | 3x |
 
-- `252` benchmark rows across the full local matrix
-- `36` convergence rows across the selected MLMC studies
-- local MPS vs CPU mean speedup `1.1049x`
-- local MPS vs CPU median speedup `0.3139x`
-- median absolute pricing error `0.189669` against the local CPU standard-MC reference surface
+Honest negative: Sobol jump-payoffs (Bates) only 1.2x on T4 — the indicator discontinuity at jump arrivals blunts QMC variance reduction. This is a real finding documented in the memo (`memo.md`), not a bug.
 
-The important result is not “MPS wins everywhere.” It doesn’t. MPS is functionally integrated across all three methods, but for this mixed matrix it is uneven and often slower on the median row. That is documented rather than hidden.
+The nsight-compute kernel profile (Week 6 deliverable, runbook at `docs/nsight_runbook.md`) is staged but not yet executed on a live CUDA runtime; it can be re-run on the next Colab GPU session.
+
+## Reproducibility
+
+- Python: `3.14.3` (shared env at `/Volumes/Crucial X9/alpha_engine/.venv`)
+- Seed: `seed: 42` in `configs/p5_config.yaml`, `configs/p5_smoke.yaml`, `configs/p5_cuda.yaml`
+- Data: synthetic; no external data dependency
+- Hardware: CPU/MPS local; remote CUDA via Colab T4 (free tier) or L4 (premium credits) — replay via `colab-exec --accelerator T4 --timeout 1500 -f scripts/run_l4_benchmark.py`
+- Entry points: `make run` (full local matrix), `make backtest` (alias of run), `make smoke` (reduced), `make cuda-benchmark` (CUDA only), `make merge-cuda` (merge remote bundle), `make test`
+- Tests: `make test` — 75 passing, 73% coverage on `src/p5`
+- T4 results bundle: `results/colab_t4_run/` (extended_benchmark_grid.csv, summary.json, extended_benchmark_convergence.png)
 
 ## Result Layout
 
