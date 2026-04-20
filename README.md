@@ -1,106 +1,106 @@
-# P5 — Dual-Target GPU Monte Carlo for Exotics
+# P5 — GPU-Accelerated Monte Carlo for Exotic Options (Heston, Bates, HHW)
 
-P5 is a full-matrix Monte Carlo benchmark repo for exotic option pricing across GBM, Heston, and Bates dynamics. The project now runs from the shared drive environment, supports standard MC, QMC, and MLMC on CPU plus local MPS, and exposes a separate remote CUDA workflow with schema-compatible merge artifacts.
+[![Python 3.14](https://img.shields.io/badge/python-3.14-blue.svg)](https://www.python.org/) [![Tests](https://img.shields.io/badge/tests-75%20passing-brightgreen.svg)]() [![CUDA](https://img.shields.io/badge/CUDA-T4%20%7C%20L4-76B900.svg)]() [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-## Shared Environment
+> Full-matrix Monte Carlo benchmark for exotic option pricing across **GBM, Heston, Bates, and Heston-Hull-White** dynamics, with standard MC + Sobol QMC + MLMC, plus Malliavin integration-by-parts Greeks (Fournie et al. 1999) for path-dependent payoffs and an Nsight Compute runbook.
 
-Use the shared drive interpreter:
+## TL;DR (Tesla T4 vs CPU, samples-per-second speedups)
 
-```bash
-/Volumes/Crucial X9/alpha_engine/.venv/bin/python
-```
-
-Install the project into that env:
-
-```bash
-make install
-```
-
-## Supported Matrix
-
-- Models: `gbm`, `heston`, `bates`
-- Payoffs: `european_call`, `european_put`, `barrier_up_out_call`, `barrier_down_in_put`, `asian_arithmetic_call`, `asian_geometric_call`, `lookback_fixed_call`
-- Methods: `standard_mc`, `qmc`, `mlmc`
-- Local backends: `cpu`, `mps`
-- Remote backends: `cpu`, `cuda`
-
-QMC uses Sobol sequences on CPU and torch Sobol on GPU paths, with Brownian bridge enabled by default. MLMC uses Giles-style coupled fine/coarse corrections with empirical `alpha`, `beta`, `gamma` estimation.
-
-## Commands
-
-```bash
-make install
-make smoke
-make run
-make cuda-benchmark
-make merge-cuda
-make test
-```
-
-Behavior:
-
-- `make smoke` runs a reduced CPU+MPS matrix and writes smoke artifacts under `results/smoke_local_matrix/`.
-- `make run` runs the default local CPU+MPS matrix and writes the canonical artifact set under `results/full_local_matrix/`.
-- `make cuda-benchmark` requires a CUDA host. On this machine it fails fast with a clear `CUDA benchmark requested but CUDA is not available in this environment` error.
-- `make merge-cuda` merges a schema-compatible remote CUDA bundle into the local run directory.
-
-## Verified State
-
-Verified through Week 6 (April 19, 2026) in the shared drive environment at `/Volumes/Crucial X9/alpha_engine/.venv`:
-
-- `make install` succeeded
-- `make smoke`, `make run`, `make test` all succeeded; `make test` reports `75 passed`
-- `make cuda-benchmark` exits cleanly with the expected `CUDA not available` message on this host
-- `make merge-cuda` integrates a remote CUDA artifact bundle into the local run directory
-
-**Week 4** added Bates (Heston + Merton jumps) and Heston-Hull-White CUDA kernels with Carr-Madan reference pricing. **Week 5** added Malliavin integration-by-parts Greeks (Asian/lookback/barrier per Fournié 1999) and a Sobol QMC variance-reduction study (median 3.78x reduction at n=16384; lookback 8x best, barrier 0.7-1x). **Week 6** ran an extended benchmark grid on Tesla T4 (L4 quota was exhausted) — 256 rows under `results/colab_t4_run/`.
-
-T4 vs CPU samples/sec speedups:
-
-| Model | CUDA / CPU samples-per-sec speedup |
+| Model | T4 speedup over CPU |
 | --- | ---: |
 | Heston | **12x** |
 | HHW | **8x** |
-| Bates | 6x |
-| GBM | 3x |
+| Bates | **6x** |
+| GBM | **3x** |
 
-Honest negative: Sobol jump-payoffs (Bates) only 1.2x on T4 — the indicator discontinuity at jump arrivals blunts QMC variance reduction. This is a real finding documented in the memo (`memo.md`), not a bug.
+Honest negative: Sobol QMC on Bates jump-payoffs improves only ~1.2x over pseudo-random on the T4 benchmark. Indicator discontinuities blunt the smooth-QMC variance reduction you would hope to get on jump-triggered or knock-out-style structure.
 
-The nsight-compute kernel profile (Week 6 deliverable, runbook at `docs/nsight_runbook.md`) is staged but not yet executed on a live CUDA runtime; it can be re-run on the next Colab GPU session.
+## Background
 
-## Reproducibility
+GPU Monte Carlo for stochastic-volatility option pricing is a standard quant use case that becomes interesting in three places: (a) the per-step kernel design under register pressure, (b) variance reduction and Greek estimation, and (c) honest profiling instead of one-off headline speedups. This repo does all three on Colab-class NVIDIA hardware, with the benchmark artifacts checked into the repo.
 
-- Python: `3.14.3` (shared env at `/Volumes/Crucial X9/alpha_engine/.venv`)
-- Seed: `seed: 42` in `configs/p5_config.yaml`, `configs/p5_smoke.yaml`, `configs/p5_cuda.yaml`
-- Data: synthetic; no external data dependency
-- Hardware: CPU/MPS local; remote CUDA via Colab T4 (free tier) or L4 (premium credits) — replay via `colab-exec --accelerator T4 --timeout 1500 -f scripts/run_l4_benchmark.py`
-- Entry points: `make run` (full local matrix), `make backtest` (alias of run), `make smoke` (reduced), `make cuda-benchmark` (CUDA only), `make merge-cuda` (merge remote bundle), `make test`
-- Tests: `make test` — 75 passing, 73% coverage on `src/p5`
-- T4 results bundle: `results/colab_t4_run/` (extended_benchmark_grid.csv, summary.json, extended_benchmark_convergence.png)
+Models implemented:
 
-## Result Layout
+- **GBM** (baseline)
+- **Heston (1993)** stochastic volatility
+- **Bates (1996)** Heston + Merton jumps
+- **Heston-Hull-White** stochastic rates added to Heston
 
-`results/<run_name>/` contains:
+Methods: standard MC, **Sobol QMC**, **Multi-Level Monte Carlo** (MLMC, Giles 2008). Greeks: **Malliavin integration-by-parts** (Fournie et al. 1999) for Asian, lookback, and barrier payoffs, plus an AAD layer for independent gradient checks.
 
-- `local/benchmark.csv`
-- `benchmark_merged.csv`
-- `convergence.csv`
-- `price_accuracy_table.csv`
-- `speedup_summary.json`
-- `summary.json`
-- `convergence_plots/*.png`
-- `local_speedup.png`
-- `cuda_speedup.png` when CUDA artifacts are merged
+## What's in the repo
 
-## AlphaEngine Trace
+- `src/p5/gpu_kernels.py` — CUDA kernels for `gpu_simulate_bates`, `gpu_simulate_hhw`, `gpu_simulate_gbm`
+- `src/p5/models.py`, `src/p5/bates.py`, `src/p5/hhw.py` — GBM/Heston/Bates/HHW dynamics and reference pricing surfaces
+- `src/p5/mc_mlmc.py` — Multi-Level Monte Carlo estimator and coupled fine/coarse corrections
+- `src/p5/qmc_convergence_study.py` — Sobol vs pseudo-random convergence study
+- `src/p5/malliavin_path.py` — integration-by-parts Greeks for Asian / lookback / barrier
+- `src/p5/aad.py` — automatic adjoint differentiation layer with finite-difference cross-checks
+- `src/p5/extended_benchmark_grid.py` — full Model x Payoff x Method x Backend grid
+- `scripts/profile_kernel.py` — wrapped entry point for `ncu` profiling
+- `scripts/run_l4_benchmark.py` — Colab benchmark driver for the T4/L4 workflow
+- `docs/nsight_runbook.md` — Nsight Compute runbook (what to read, what "good" looks like)
+- `configs/p5_config.yaml` — typed config (`seed: 42`, `n_paths`, `n_steps`, etc.)
+- `tests/` — 75 passing
+- `memo.md` — research memo
 
-The minimal trace artifacts are populated automatically:
+## Supported matrix
 
-- [blueprint.json](/Volumes/Crucial X9/projects/p5_gpu_mc_exotics/docs/alpha_engine_trace/blueprint.json)
-- [ambiguity_log.md](/Volumes/Crucial X9/projects/p5_gpu_mc_exotics/docs/alpha_engine_trace/ambiguity_log.md)
+- **Models**: `gbm`, `heston`, `bates`, `hhw` (`heston-hull-white`)
+- **Payoffs**: `european_call`, `european_put`, `barrier_up_out_call`, `barrier_down_in_put`, `asian_arithmetic_call`, `asian_geometric_call`, `lookback_fixed_call`
+- **Methods**: `standard_mc`, `qmc` (Sobol), `mlmc` (Giles)
+- **Local backends**: `cpu`, `mps`
+- **Remote backends**: `cpu`, `cuda`
 
-## Limits
+## How to reproduce
 
-- CUDA was not available on this machine, so only the negative path for `make cuda-benchmark` was verified locally.
-- Remote CUDA merge behavior is implemented and test-covered, but a real CUDA artifact bundle still needs to be generated on a CUDA host.
-- The default local budget is intentionally moderate so `make run` finishes in a practical time while still covering the full model × payoff × method matrix.
+```bash
+git clone https://github.com/pdwi2020/p5_gpu_mc_exotics.git
+cd p5_gpu_mc_exotics
+python3.14 -m venv .venv && source .venv/bin/activate
+pip install -e .[dev]
+make backtest    # alias of make run; runs the default local benchmark grid
+make test        # 75 tests
+```
+
+The default local config in `configs/p5_config.yaml` runs the production benchmark surface for `gbm`, `heston`, and `bates`. The four-model extended benchmark, including HHW and the published T4 speedups above, is driven by `scripts/run_l4_benchmark.py`.
+
+To rerun the Colab T4 benchmark with the bundled driver, see `scripts/run_l4_benchmark.py` (the script name is historical; it works on T4 too) and the Nsight Compute profiling instructions in `docs/nsight_runbook.md`.
+
+## Methodology highlights
+
+- **Carr-Madan FFT** reference pricing as the cross-check for Heston, Bates, and HHW European-call cases
+- **Multi-Level Monte Carlo** for variance-vs-cost optimal level allocation (Giles 2008)
+- **Sobol QMC** with scrambling for low-discrepancy convergence on smoother payoffs
+- **Malliavin integration-by-parts Greeks** (Fournie, Lasry, Lebuchoux, Lions, Touzi 1999) for path-dependent payoffs where finite-difference Greeks are noisy
+- **AAD layer** as an independent gradient estimator; finite-difference agreement is tested to about `1e-3` on validated Greeks
+- **Nsight Compute** runbook in `docs/nsight_runbook.md`: what metrics to read (`sm__warps_active.avg.pct_of_peak_sustained_active`, `launch__registers_per_thread`, `dram__bytes.sum.per_second`) and how to interpret them
+
+## Honest caveats
+
+- **Sobol jump-payoff QMC underperforms**: on the T4 benchmark, Sobol for Bates improves only ~1.2x over pseudo-random because indicator discontinuities destroy much of the smoothness QMC needs.
+- **Lookback Sobol best, barrier Sobol worst**: the checked-in convergence study reports a median `3.78x` variance-reduction speedup at the largest grid size, with lookback around `8x` best and barrier roughly `0.7-1x`.
+- **L4 quota exhausted, T4 is the production benchmark**: the original benchmark plan targeted Colab L4, but the checked-in published run is the Tesla T4 artifact under `results/colab_t4_run/`.
+- **Nsight profile rerun is documented but not executed in this snapshot**: `docs/nsight_runbook.md` lists the exact `ncu` commands and the reading order, but the actual `.ncu-rep` capture remains a user step on NVIDIA hardware.
+
+## References
+
+- Heston, S. L. (1993). A closed-form solution for options with stochastic volatility. *Review of Financial Studies* 6(2).
+- Bates, D. S. (1996). Jumps and stochastic volatility: exchange rate processes implicit in Deutschemark options. *Review of Financial Studies* 9(1).
+- Carr, P. & Madan, D. (1999). Option valuation using the fast Fourier transform. *Journal of Computational Finance* 2(4).
+- Fournie, E., Lasry, J.-M., Lebuchoux, J., Lions, P.-L. & Touzi, N. (1999). Applications of Malliavin calculus to Monte Carlo methods in finance. *Finance and Stochastics* 3(4).
+- Giles, M. B. (2008). Multilevel Monte Carlo path simulation. *Operations Research* 56(3).
+- Sobol, I. M. (1967). Distribution of points in a cube and the approximate evaluation of integrals.
+
+## Project context
+
+This repo is project **P5 (flagship)** in a 5-project quant research portfolio prepared for buy-side QR internship applications (Summer 2027). The other 4:
+
+- [`p1_factor_research`](https://github.com/pdwi2020/p1_factor_research) — Cross-sectional equity factor research on Russell-3000 with BARRA + Almgren-Chriss capacity
+- [`p2_market_maker`](https://github.com/pdwi2020/p2_market_maker) — Avellaneda-Stoikov HFT market maker with HJB derivation and queue-reactive Glosten-Milgrom layer (also flagship)
+- [`p3_vol_surface`](https://github.com/pdwi2020/p3_vol_surface) — Volatility surface dynamics: SVI + SSVI + rBergomi calibration, HAR-RV vs GARCH(1,1) horserace
+- [`p4_stat_arb`](https://github.com/pdwi2020/p4_stat_arb) — S&P 500 statistical arbitrage with Bonferroni + BH + BY + Storey + Hansen SPA + White Reality Check
+
+## License
+
+MIT. See `LICENSE`.
